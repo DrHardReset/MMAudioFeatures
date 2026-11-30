@@ -131,6 +131,96 @@ class SpotifyClient {
         this.accessToken = null;
         this.tokenExpiresAt = 0;
         this.webUrl = 'https://open.spotify.com';
+
+        // Rate limit (HTTP 429) handling
+        this.maxRetries = 5;                      // Max retries per request after a 429
+        this.maxRetryWaitMs = 5 * 60 * 1000;      // Give up instead of hanging the UI if Spotify asks for more than this
+        this.onRateLimit = null;                  // Optional callback({ waitMs, attempt, maxRetries, url }) before each wait
+    }
+
+    /**
+     * Resolves after the given number of milliseconds.
+     * Separate method so it can be stubbed in tests.
+     *
+     * @param {number} ms - Milliseconds to wait
+     * @returns {Promise<void>}
+     */
+    _sleep(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    /**
+     * Parses a Retry-After response header value into milliseconds.
+     * Spotify sends the value as an integer number of seconds. The HTTP-date form
+     * is also accepted for robustness.
+     *
+     * @param {string|null|undefined} headerValue - Raw header value
+     * @returns {number|null} Wait time in ms, or null if missing/unparseable
+     */
+    _parseRetryAfterMs(headerValue) {
+        if (headerValue === null || headerValue === undefined || String(headerValue).trim() === '') {
+            return null;
+        }
+
+        const trimmed = String(headerValue).trim();
+
+        if (/^\d+(\.\d+)?$/.test(trimmed)) {
+            return Math.ceil(parseFloat(trimmed) * 1000);
+        }
+
+        const dateMs = Date.parse(trimmed);
+        if (!isNaN(dateMs)) {
+            return Math.max(0, dateMs - Date.now());
+        }
+
+        return null;
+    }
+
+    /**
+     * fetch() wrapper that handles Spotify rate limiting.
+     * On HTTP 429 the Retry-After header is read and the request is retried after
+     * waiting that many seconds plus 1 extra second. If the header is missing or
+     * invalid, 0 seconds is assumed, so the wait is the 1 extra second.
+     * Non-429 responses (success or error) are returned unchanged for the caller to handle.
+     *
+     * @param {string} url - Request URL
+     * @param {Object} options - fetch options
+     * @returns {Promise<Response>} The first non-429 response
+     * @throws {Error} When still rate limited after maxRetries, or Retry-After exceeds maxRetryWaitMs
+     */
+    async _fetchWithRetry(url, options) {
+        for (let attempt = 0; ; attempt++) {
+            const response = await fetch(url, options);
+
+            if (response.status !== 429) {
+                return response;
+            }
+
+            if (attempt >= this.maxRetries) {
+                throw new Error(`Rate limited (429) - gave up after ${this.maxRetries} retries`);
+            }
+
+            const retryAfterHeader = response.headers && typeof response.headers.get === 'function'
+                ? response.headers.get('Retry-After')
+                : null;
+            const retryAfterMs = this._parseRetryAfterMs(retryAfterHeader) ?? 0;
+            const waitMs = retryAfterMs + 1000;
+
+            if (waitMs > this.maxRetryWaitMs) {
+                throw new Error(`Rate limited (429) - Retry-After of ${Math.round(retryAfterMs / 1000)}s exceeds the maximum wait of ${Math.round(this.maxRetryWaitMs / 1000)}s`);
+            }
+
+            if (typeof this.onRateLimit === 'function') {
+                try {
+                    this.onRateLimit({ waitMs, attempt: attempt + 1, maxRetries: this.maxRetries, url });
+                } catch (callbackError) {
+                    // A faulty UI callback must never break the request flow
+                    console.warn('onRateLimit callback failed:', callbackError);
+                }
+            }
+
+            await this._sleep(waitMs);
+        }
     }
 
     /**
@@ -178,7 +268,7 @@ class SpotifyClient {
         const credentials = btoa(`${this.clientId}:${this.clientSecret}`);
 
         try {
-            const response = await fetch('https://accounts.spotify.com/api/token', {
+            const response = await this._fetchWithRetry('https://accounts.spotify.com/api/token', {
                 method: 'POST',
                 headers: {
                     'Authorization': `Basic ${credentials}`,
@@ -245,7 +335,7 @@ class SpotifyClient {
         const market = options.market || 'DE';
 
         try {
-            const response = await fetch(
+            const response = await this._fetchWithRetry(
                 `https://api.spotify.com/v1/search?q=${encodeURIComponent(query)}&type=track&limit=${limit}&market=${market}`,
                 {
                     headers: {
@@ -295,7 +385,7 @@ class SpotifyClient {
         const market = options.market || 'DE';
 
         try {
-            const response = await fetch(
+            const response = await this._fetchWithRetry(
                 `https://api.spotify.com/v1/search?q=${encodeURIComponent(query)}&type=track&limit=${limit}&market=${market}`,
                 {
                     headers: {

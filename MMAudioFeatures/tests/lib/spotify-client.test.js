@@ -350,6 +350,196 @@ describe('SpotifyClient', () => {
         });
     });
 
+    describe('rate limit handling (429 / Retry-After)', () => {
+        const emptySearch = {
+            tracks: { items: [], href: 'h', limit: 10, next: null, offset: 0, previous: null, total: 0 }
+        };
+
+        const rateLimited = (retryAfter) => ({
+            ok: false,
+            status: 429,
+            headers: { get: (name) => (name.toLowerCase() === 'retry-after' ? retryAfter : null) }
+        });
+
+        const okResponse = (body = emptySearch) => ({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(body)
+        });
+
+        beforeEach(() => {
+            spotifyClient.accessToken = 'test-access-token';
+            spotifyClient._sleep = jest.fn().mockResolvedValue(undefined);
+        });
+
+        test('waits Retry-After seconds + 1 extra second, then retries', async () => {
+            global.fetch
+                .mockResolvedValueOnce(rateLimited('3'))
+                .mockResolvedValueOnce(okResponse());
+
+            const result = await spotifyClient.searchTracks('Artist', 'Track');
+
+            expect(global.fetch).toHaveBeenCalledTimes(2);
+            expect(spotifyClient._sleep).toHaveBeenCalledTimes(1);
+            expect(spotifyClient._sleep).toHaveBeenCalledWith(4000);
+            expect(result).toBeInstanceOf(SpotifySearchResponse);
+        });
+
+        test('Retry-After of 0 still waits the 1 extra second', async () => {
+            global.fetch
+                .mockResolvedValueOnce(rateLimited('0'))
+                .mockResolvedValueOnce(okResponse());
+
+            await spotifyClient.searchTracks('Artist', 'Track');
+
+            expect(spotifyClient._sleep).toHaveBeenCalledWith(1000);
+        });
+
+        test('missing Retry-After header falls back to the 1 extra second', async () => {
+            global.fetch
+                .mockResolvedValueOnce(rateLimited(null))
+                .mockResolvedValueOnce(okResponse());
+
+            await spotifyClient.searchTracks('Artist', 'Track');
+
+            expect(spotifyClient._sleep).toHaveBeenCalledWith(1000);
+        });
+
+        test('429 response without a headers object does not crash', async () => {
+            global.fetch
+                .mockResolvedValueOnce({ ok: false, status: 429 })
+                .mockResolvedValueOnce(okResponse());
+
+            await spotifyClient.searchTracks('Artist', 'Track');
+
+            expect(spotifyClient._sleep).toHaveBeenCalledWith(1000);
+        });
+
+        test('retries with the same URL and headers', async () => {
+            global.fetch
+                .mockResolvedValueOnce(rateLimited('1'))
+                .mockResolvedValueOnce(okResponse());
+
+            await spotifyClient.searchTracks('Artist', 'Track');
+
+            expect(global.fetch.mock.calls[1]).toEqual(global.fetch.mock.calls[0]);
+        });
+
+        test('honors multiple consecutive 429s', async () => {
+            global.fetch
+                .mockResolvedValueOnce(rateLimited('2'))
+                .mockResolvedValueOnce(rateLimited('5'))
+                .mockResolvedValueOnce(okResponse());
+
+            await spotifyClient.searchTracks('Artist', 'Track');
+
+            expect(global.fetch).toHaveBeenCalledTimes(3);
+            expect(spotifyClient._sleep).toHaveBeenNthCalledWith(1, 3000);
+            expect(spotifyClient._sleep).toHaveBeenNthCalledWith(2, 6000);
+        });
+
+        test('gives up after maxRetries', async () => {
+            spotifyClient.maxRetries = 2;
+            global.fetch.mockResolvedValue(rateLimited('1'));
+
+            await expect(spotifyClient.searchTracks('Artist', 'Track'))
+                .rejects.toThrow('gave up after 2 retries');
+
+            // initial attempt + 2 retries
+            expect(global.fetch).toHaveBeenCalledTimes(3);
+            expect(spotifyClient._sleep).toHaveBeenCalledTimes(2);
+            global.fetch.mockReset();
+        });
+
+        test('throws instead of waiting when Retry-After exceeds maxRetryWaitMs', async () => {
+            spotifyClient.maxRetryWaitMs = 10000;
+            global.fetch.mockResolvedValueOnce(rateLimited('3600'));
+
+            await expect(spotifyClient.searchTracks('Artist', 'Track'))
+                .rejects.toThrow('exceeds the maximum wait');
+
+            expect(spotifyClient._sleep).not.toHaveBeenCalled();
+            expect(global.fetch).toHaveBeenCalledTimes(1);
+        });
+
+        test('non-429 errors are not retried', async () => {
+            global.fetch.mockResolvedValueOnce({ ok: false, status: 500 });
+
+            await expect(spotifyClient.searchTracks('Artist', 'Track'))
+                .rejects.toThrow('Search failed: 500');
+
+            expect(global.fetch).toHaveBeenCalledTimes(1);
+            expect(spotifyClient._sleep).not.toHaveBeenCalled();
+        });
+
+        test('applies to searchTrackByIsrc', async () => {
+            global.fetch
+                .mockResolvedValueOnce(rateLimited('2'))
+                .mockResolvedValueOnce(okResponse());
+
+            const result = await spotifyClient.searchTrackByIsrc('NLH2L1900062');
+
+            expect(spotifyClient._sleep).toHaveBeenCalledWith(3000);
+            expect(result).toBeInstanceOf(SpotifySearchResponse);
+        });
+
+        test('applies to authenticate', async () => {
+            spotifyClient.accessToken = null;
+            global.fetch
+                .mockResolvedValueOnce(rateLimited('4'))
+                .mockResolvedValueOnce(okResponse({ access_token: 'tok', token_type: 'Bearer', expires_in: 3600 }));
+
+            await spotifyClient.authenticate();
+
+            expect(spotifyClient._sleep).toHaveBeenCalledWith(5000);
+            expect(spotifyClient.accessToken).toBe('tok');
+        });
+
+        test('calls onRateLimit with wait details before sleeping', async () => {
+            const onRateLimit = jest.fn();
+            spotifyClient.onRateLimit = onRateLimit;
+            global.fetch
+                .mockResolvedValueOnce(rateLimited('2'))
+                .mockResolvedValueOnce(okResponse());
+
+            await spotifyClient.searchTracks('Artist', 'Track');
+
+            expect(onRateLimit).toHaveBeenCalledTimes(1);
+            expect(onRateLimit).toHaveBeenCalledWith(expect.objectContaining({ waitMs: 3000, attempt: 1, maxRetries: 5 }));
+        });
+
+        test('a throwing onRateLimit callback does not break the retry', async () => {
+            spotifyClient.onRateLimit = () => { throw new Error('ui broke'); };
+            jest.spyOn(console, 'warn').mockImplementation(() => { });
+            global.fetch
+                .mockResolvedValueOnce(rateLimited('1'))
+                .mockResolvedValueOnce(okResponse());
+
+            const result = await spotifyClient.searchTracks('Artist', 'Track');
+
+            expect(result).toBeInstanceOf(SpotifySearchResponse);
+            console.warn.mockRestore();
+        });
+
+        test('_parseRetryAfterMs handles seconds, fractions, dates and junk', () => {
+            expect(spotifyClient._parseRetryAfterMs('5')).toBe(5000);
+            expect(spotifyClient._parseRetryAfterMs(' 7 ')).toBe(7000);
+            expect(spotifyClient._parseRetryAfterMs('1.2')).toBe(1200);
+            expect(spotifyClient._parseRetryAfterMs(null)).toBeNull();
+            expect(spotifyClient._parseRetryAfterMs(undefined)).toBeNull();
+            expect(spotifyClient._parseRetryAfterMs('')).toBeNull();
+            expect(spotifyClient._parseRetryAfterMs('soon')).toBeNull();
+
+            const future = new Date(Date.now() + 10000).toUTCString();
+            const ms = spotifyClient._parseRetryAfterMs(future);
+            expect(ms).toBeGreaterThan(7000);
+            expect(ms).toBeLessThanOrEqual(10000);
+
+            const past = new Date(Date.now() - 10000).toUTCString();
+            expect(spotifyClient._parseRetryAfterMs(past)).toBe(0);
+        });
+    });
+
     afterAll(() => {
         console.log('🏁 Spotify Client Test completed');
     });

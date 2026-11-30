@@ -28,6 +28,12 @@ function initClients() {
     // Only initialize Spotify client if we want to use it and credentials are available
     if (USE_SPOTIFY_SEARCH && window.SpotifyClient && dialogConfig.spotifyClient && dialogConfig.spotifySecret) {
         spotifyClient = new window.SpotifyClient(dialogConfig.spotifyClient, dialogConfig.spotifySecret);
+        // Show a status message while waiting out a Spotify rate limit (HTTP 429 / Retry-After)
+        spotifyClient.onRateLimit = ({ waitMs, attempt, maxRetries }) => {
+            if (UI.statusBar) {
+                UI.statusBar.innerHTML = `Spotify rate limit reached. Waiting ${Math.round(waitMs / 1000)}s before retry ${attempt} of ${maxRetries}...`;
+            }
+        };
     } else if (USE_SPOTIFY_SEARCH) {
         uitools.toastMessage.show('Spotify search requested but credentials not available. Falling back to ReccoBeats search.');
         USE_SPOTIFY_SEARCH = false;

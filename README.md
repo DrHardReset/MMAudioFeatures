@@ -151,7 +151,7 @@ This addon uses third-party APIs to retrieve audio feature data:
 - **Spotify Web API**: Optional enhanced track identification
   - Users may obtain their own Spotify Developer credentials for improved accuracy
   - All Spotify API usage is subject to [Spotify's Terms of Service](https://developer.spotify.com/terms/)
-  - Rate limiting and usage policies apply as defined by Spotify
+  - Rate limits (HTTP `429`) are handled automatically: the addon waits per `Retry-After` (+1 s) and retries up to 5 times, otherwise the track shows an error.
 
 ### Intellectual Property Notice
 - **Spotify® is a registered trademark** of Spotify AB

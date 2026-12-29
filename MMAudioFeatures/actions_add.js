@@ -20,12 +20,47 @@
     let analysisPollDeadline = 0;
     let lastHandledRequestId = null;
 
+    function isUncPath(path) {
+        const normalized = String(path).replace(/\\/g, '/');
+        return /^\/\/[^/]+\//.test(normalized);
+    }
+
+    // Network shares cannot be read with file:// XHR: Chromium treats a file:// request to a
+    // different host as cross-origin, and the "file" scheme is not on the CORS allowlist, so the
+    // request is blocked regardless of how the URL is formatted. As a workaround, the file is
+    // first copied to a local temp path with the file system API (a plain OS file copy, not a JS
+    // buffer) and then read from there with the existing, working local-file XHR logic.
+    async function readFileForAnalysis(path) {
+        if (!isUncPath(path)) {
+            return window.AudioFileAnalyzer.readFileWithXhr(path);
+        }
+
+        const ext = (String(path).match(/\.[^.\\/]+$/) || [''])[0];
+        const tempPath = app.filesystem.getDataFolder() + '\\MMAudioFeatures_analysis_' + Date.now() + ext;
+
+        const copied = await app.filesystem.copyFileAsync(path, tempPath);
+        if (!copied) {
+            throw new Error('Could not copy the network file to a local temp location');
+        }
+
+        try {
+            return await window.AudioFileAnalyzer.readFileWithXhr(tempPath);
+        } finally {
+            try {
+                await app.filesystem.deleteFileAsync(tempPath);
+            } catch (cleanupError) {
+                console.warn('Could not delete temp analysis file:', cleanupError);
+            }
+        }
+    }
+
     function getFileAnalyzer() {
         if (!fileAnalyzer) {
             requirejs('lib/local-audio-analyzer');
             requirejs('lib/audio-file-analyzer');
             fileAnalyzer = new window.AudioFileAnalyzer({
-                createLocalAnalyzer: () => window.LocalAudioAnalyzer.create()
+                createLocalAnalyzer: () => window.LocalAudioAnalyzer.create(),
+                readFile: readFileForAnalysis
             });
         }
         return fileAnalyzer;

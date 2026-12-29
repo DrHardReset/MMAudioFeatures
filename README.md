@@ -193,11 +193,19 @@ This software is provided "AS IS" without warranty of any kind. The author assum
 	(C:\MediaMonkey\Portable\Scripts\MMAudioFeatures)
 - Release build: creates .mmip package in bin folder
 
+### Dependencies
+- Before building or debugging, install the npm dependencies (including Essentia.js, which is required under `node_modules` for local audio analysis):
+```bash
+cd MMAudioFeatures
+npm install
+```
+
 ### Running Tests
 - Unit-Tests: `npm test`
 - Integration-Tests `npm run test:integration`
 
 ### Debugging
+- Run `npm install` in the `MMAudioFeatures` folder first (see [Dependencies](#dependencies)) so that the Essentia.js files exist under `node_modules`
 - Start Mediamonkey
 - Open webbrowser and go to `http://localhost:9222/`
 
@@ -217,10 +225,11 @@ This project is licensed under the GNU Affero General Public License v3.0 (AGPL-
 
 - **ReccoBeats** for providing comprehensive audio feature databases and track search capabilities
 - **Spotify** for their Web API that enables enhanced track matching accuracy
+- **Essentia.js** (Music Technology Group, Universitat Pompeu Fabra) for enabling local tempo and key detection
 - **MediaMonkey** community for support and feedback
 
 ---
 
 **Made with ❤️ by [DrHardReset](https://github.com/DrHardReset)**
 
-*Developed with AI assistance - This is an independent project and is not affiliated with Spotify, MediaMonkey, or ReccoBeats.*
+*Developed with AI assistance - This is an independent project and is not affiliated with Spotify, MediaMonkey, ReccoBeats or Essentia.*

@@ -22,10 +22,23 @@ class AudioFileAnalyzer {
     }
 
     /**
-     * Builds a file:// URL for a local path.
-     */
+    * Builds a file:// URL for a local path.
+    */
     static toFileUrl(path) {
-        const parts = String(path).replace(/\\/g, '/').split('/');
+        const normalized = String(path).replace(/\\/g, '/');
+
+        // UNC network path (\\server\share\...): a host part ("file://server/...",
+        // two slashes) is blocked by Chromium's network/security checks for XHR
+        // requests (fails with a network error). Using five slashes keeps the
+        // server name in the path instead of the URL authority; Chromium's
+        // FileURLToFilePath still resolves this back to \\server\share\... correctly.
+        if (/^\/\/[^/]+/.test(normalized)) {
+            const parts = normalized.replace(/^\/+/, '').split('/');
+            const encoded = parts.map(part => encodeURIComponent(part));
+            return 'file://///' + encoded.join('/');
+        }
+
+        const parts = normalized.split('/');
         // The first part of a Windows path is the drive (C:) and must stay unencoded
         const encoded = parts.map((part, i) => (i === 0 && /^[A-Za-z]:$/.test(part)) ? part : encodeURIComponent(part));
         return 'file:///' + encoded.join('/').replace(/^\/+/, '');

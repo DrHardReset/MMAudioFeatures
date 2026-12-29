@@ -24,9 +24,21 @@ describe('AudioFileAnalyzer', () => {
                 .toBe('file:///C:/Users/Me/Music/A%20%26%20B%20%231%20-%20100%25.mp3');
         });
 
-        test('should keep UNC and absolute paths usable', () => {
-            expect(AudioFileAnalyzer.toFileUrl('\\\\server\\share\\song.mp3')).toBe('file:///server/share/song.mp3');
+        test('should keep absolute Unix paths usable', () => {
             expect(AudioFileAnalyzer.toFileUrl('/home/me/song.mp3')).toBe('file:///home/me/song.mp3');
+        });
+
+        // Regression test: UNC paths with a host part ("file://server/...", two slashes) are
+        // blocked by Chromium's network/security checks for XHR requests and fail with
+        // "Reading the file failed" (network error). Using five slashes keeps the server name
+        // in the URL path instead of the authority, which Chromium still resolves correctly.
+        test('should build a usable file URL for a UNC network path', () => {
+            expect(AudioFileAnalyzer.toFileUrl('\\\\server\\share\\song.mp3')).toBe('file://///server/share/song.mp3');
+        });
+
+        test('should encode a UNC path with special characters like the reported bug', () => {
+            expect(AudioFileAnalyzer.toFileUrl('\\\\server\\Klangkarussell - Sonnentanz (Bonnie Strange Remix).mp3'))
+                .toBe('file://///server/Klangkarussell%20-%20Sonnentanz%20(Bonnie%20Strange%20Remix).mp3');
         });
     });
 

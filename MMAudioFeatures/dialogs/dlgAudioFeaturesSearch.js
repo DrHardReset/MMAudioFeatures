@@ -218,7 +218,7 @@ function analyzeFileInMainWindow(path, onProgress) {
 
             if (!pickedUp && Date.now() - startedAt > pickupTimeoutMs) {
                 clearInterval(timer);
-                reject(new Error('The audio file analysis did not start (restart MediaMonkey after updating the add-on)'));
+                reject(new Error('The audio file analysis did not start.'));
                 return;
             }
 

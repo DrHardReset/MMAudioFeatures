@@ -1,10 +1,15 @@
 window.configInfo = {
     load: function (pnlDiv, addon) {
-        // Load config with defaults - all ID3 tag options enabled by default
-        this.config = app.getValue('MMAudioFeatures_config', {
+        var self = this;
+        // Load config with defaults - all ID3 tag options enabled by default.
+        // Defaults are merged, so options added in newer versions get their default value
+        // instead of being missing in a configuration saved by an older version.
+        this.config = Object.assign({
             useSpotifySearch: false,  // Standard: ReccoBeats search
             spotifyClient: '',
             spotifySecret: '',
+            analyzeFiles: true,
+            localOnly: false,
             // ID3 tag options
             saveBPM: true,
             saveInitialKey: true,
@@ -14,7 +19,7 @@ window.configInfo = {
             saveAcousticness: true,
             saveInstrumentalness: true,
             saveComment: true
-        });
+        }, app.getValue('MMAudioFeatures_config', {}));
 
         // Set UI elements to the configuration settings
         var UI = getAllUIElements(pnlDiv);
@@ -30,6 +35,8 @@ window.configInfo = {
         }
 
         // Set checkbox states
+        UI.chkAnalyzeFiles.controlClass.checked = !!this.config.analyzeFiles;
+        UI.chkLocalOnly.controlClass.checked = !!this.config.localOnly;
         UI.chkSaveBPM.controlClass.checked = this.config.saveBPM;
         UI.chkSaveInitialKey.controlClass.checked = this.config.saveInitialKey;
         UI.chkSaveDanceability.controlClass.checked = this.config.saveDanceability;
@@ -47,9 +54,13 @@ window.configInfo = {
         this.setupSearchMethodHandlers();
         this.setupSpotifyHelpLink();
 
+        localListen(this.UI.chkLocalOnly, 'click', function () {
+            self.updateSearchControlsState();
+        });
+
         // Initial updates
         this.updateCommentCheckbox();
-        this.updateSpotifyCredentialsState();
+        this.updateSearchControlsState();
     },
 
     setupCustomFieldHandlers: function () {
@@ -133,8 +144,9 @@ window.configInfo = {
     updateSpotifyCredentialsState: function () {
         if (!this.UI || !this.UI.rbSpotifySearch) return;
 
-        // Enable/disable Spotify credentials based on selected radio button
-        var useSpotifySearch = this.UI.rbSpotifySearch.controlClass.checked;
+        // Enable/disable Spotify credentials based on selected radio button (and local only mode)
+        var localOnly = this.UI.chkLocalOnly.controlClass.checked;
+        var useSpotifySearch = this.UI.rbSpotifySearch.controlClass.checked && !localOnly;
 
         // Find and update Spotify Client input
         var clientInput = this.findInputElement(this.UI.txtSpotifyClient);
@@ -153,6 +165,26 @@ window.configInfo = {
         } else {
             console.log('Secret input element not found');
         }
+    },
+
+    /**
+     * Local only mode disables all online search settings and the fallback option,
+     * because every track is analyzed from its audio file.
+     */
+    updateSearchControlsState: function () {
+        var localOnly = this.UI.chkLocalOnly.controlClass.checked;
+
+        [this.UI.rbReccoBeats, this.UI.rbSpotifySearch, this.UI.chkAnalyzeFiles].forEach(function (control) {
+            var input = this.findInputElement(control);
+            if (input) {
+                input.disabled = localOnly;
+            }
+            if (control) {
+                control.style.opacity = localOnly ? '0.2' : '1';
+            }
+        }, this);
+
+        this.updateSpotifyCredentialsState();
     },
 
     findInputElement: function (uiElement) {
@@ -183,6 +215,8 @@ window.configInfo = {
         this.config.useSpotifySearch = UI.rbSpotifySearch.controlClass.checked;
 
         // Save checkbox states
+        this.config.analyzeFiles = UI.chkAnalyzeFiles.controlClass.checked;
+        this.config.localOnly = UI.chkLocalOnly.controlClass.checked;
         this.config.saveBPM = UI.chkSaveBPM.controlClass.checked;
         this.config.saveInitialKey = UI.chkSaveInitialKey.controlClass.checked;
         this.config.saveDanceability = UI.chkSaveDanceability.controlClass.checked;

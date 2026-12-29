@@ -17,6 +17,23 @@ describe('Utils', () => {
         });
     });
 
+    describe('convertKeyAndModeToString', () => {
+        test.each([
+            [0, 1, 'C'],
+            [0, 0, 'Cm'],
+            [4, 0, 'Em'],
+            [10, 1, 'Bb'],
+            [11, 0, 'Bm'],
+            [7, undefined, 'G']
+        ])('pitch class %s with mode %s -> %s', (pitchClass, mode, expected) => {
+            expect(Utils.convertKeyAndModeToString(pitchClass, mode)).toBe(expected);
+        });
+
+        test.each([-1, 12, null, undefined, '3'])('returns an empty string for pitch class %s', pitchClass => {
+            expect(Utils.convertKeyAndModeToString(pitchClass, 1)).toBe('');
+        });
+    });
+
     describe('convertKeyToString', () => {
         test('should format key and mode correctly', () => {
             expect(Utils.convertKeyToString(0)).toBe('C');

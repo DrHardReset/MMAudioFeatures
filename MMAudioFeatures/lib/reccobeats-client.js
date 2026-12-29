@@ -99,11 +99,93 @@ class ReccoBeatsClient {
         this.baseUrl = 'https://api.reccobeats.com';
         this.apiKey = null;
 
+        // Rate limit (HTTP 429) handling, see https://reccobeats.com/docs/documentation/rate-limiting
+        this.maxRetries = 5;                      // Max retries per request after a 429
+        this.maxRetryWaitMs = 5 * 60 * 1000;      // Give up instead of hanging the UI if ReccoBeats asks for more than this
+        this.onRateLimit = null;                  // Optional callback({ waitMs, attempt, maxRetries, url }) before each wait
+
         // Session cache for better performance
         this._cache = {
             artists: new Map(), // key: artistName -> value: Artist[]
             albums: new Map(),  // key: artistId:albumName -> value: Album[]
         };
+    }
+
+    /**
+     * Resolves after the given number of milliseconds.
+     * Separate method so it can be stubbed in tests.
+     */
+    _sleep(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    /**
+     * Parses a Retry-After response header value (seconds or HTTP-date) into milliseconds.
+     *
+     * @param {string|null|undefined} headerValue - Raw header value
+     * @returns {number|null} Wait time in ms, or null if missing/unparseable
+     */
+    _parseRetryAfterMs(headerValue) {
+        if (headerValue === null || headerValue === undefined || String(headerValue).trim() === '') {
+            return null;
+        }
+
+        const trimmed = String(headerValue).trim();
+
+        if (/^\d+(\.\d+)?$/.test(trimmed)) {
+            return Math.ceil(parseFloat(trimmed) * 1000);
+        }
+
+        const dateMs = Date.parse(trimmed);
+        if (!isNaN(dateMs)) {
+            return Math.max(0, dateMs - Date.now());
+        }
+
+        return null;
+    }
+
+    /**
+     * fetch() wrapper that handles ReccoBeats rate limiting.
+     * On HTTP 429 the request is retried after the time given in the Retry-After header plus
+     * 1 extra second. Without a usable header an exponential backoff (2s, 4s, 8s, ...) is used.
+     * Non-429 responses (success or error) are returned unchanged for the caller to handle.
+     *
+     * @returns {Promise<Response>} The first non-429 response
+     * @throws {Error} When still rate limited after maxRetries, or the wait exceeds maxRetryWaitMs
+     */
+    async _fetchWithRetry(url, options) {
+        for (let attempt = 0; ; attempt++) {
+            const response = await fetch(url, options);
+
+            if (response.status !== 429) {
+                return response;
+            }
+
+            if (attempt >= this.maxRetries) {
+                throw new Error(`Rate limited (429) - gave up after ${this.maxRetries} retries`);
+            }
+
+            const retryAfterHeader = response.headers && typeof response.headers.get === 'function'
+                ? response.headers.get('Retry-After')
+                : null;
+            const retryAfterMs = this._parseRetryAfterMs(retryAfterHeader);
+            const waitMs = retryAfterMs !== null ? retryAfterMs + 1000 : 2000 * Math.pow(2, attempt);
+
+            if (waitMs > this.maxRetryWaitMs) {
+                throw new Error(`Rate limited (429) - wait of ${Math.round(waitMs / 1000)}s exceeds the maximum wait of ${Math.round(this.maxRetryWaitMs / 1000)}s`);
+            }
+
+            if (typeof this.onRateLimit === 'function') {
+                try {
+                    this.onRateLimit({ waitMs, attempt: attempt + 1, maxRetries: this.maxRetries, url });
+                } catch (callbackError) {
+                    // A faulty UI callback must never break the request flow
+                    console.warn('onRateLimit callback failed:', callbackError);
+                }
+            }
+
+            await this._sleep(waitMs);
+        }
     }
 
     async _fetchFromApi(endpoint) {
@@ -113,7 +195,7 @@ class ReccoBeatsClient {
             headers['Authorization'] = `Bearer ${this.apiKey}`;
         }
         try {
-            const response = await fetch(url, {
+            const response = await this._fetchWithRetry(url, {
                 method: 'GET',
                 headers: headers
             });

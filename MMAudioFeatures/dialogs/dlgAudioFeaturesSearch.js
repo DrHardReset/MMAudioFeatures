@@ -8,15 +8,31 @@ var originalTracklist = null;
 var dialogConfig = null;
 var processingStartTime = null;
 var processingDuration = null;
+var processingWarnings = [];
+var temporaryStatus = null;
 
 // Search mode configuration, true to use Spotify search, false for ReccoBeats search
 var USE_SPOTIFY_SEARCH = false;
 var SEARCH_METHOD = null;
+// Local only mode: no online search, tempo and key are detected from the audio files
+var LOCAL_ONLY = false;
 
 function initClients() {
+    LOCAL_ONLY = !!dialogConfig.localOnly;
+    if (LOCAL_ONLY) {
+        SEARCH_METHOD = 'local';
+        return true;
+    }
+
     // Always initialize ReccoBeats client
     if (window.ReccoBeatsClient) {
         reccoBeatsClient = new window.ReccoBeatsClient();
+        // Show a status message while waiting out a ReccoBeats rate limit (HTTP 429)
+        reccoBeatsClient.onRateLimit = ({ waitMs, attempt, maxRetries }) => {
+            if (UI.statusBar) {
+                UI.statusBar.innerHTML = `ReccoBeats rate limit reached. Waiting ${Math.round(waitMs / 1000)}s before retry ${attempt} of ${maxRetries}...`;
+            }
+        };
     } else {
         uitools.toastMessage.show('ReccoBeats client not available. Please check if the library is loaded correctly.');
         return false;
@@ -122,9 +138,160 @@ function showAudioFeaturesLoading(trackCount) {
     `;
 }
 
+/**
+ * Shows a loading animation for the local audio file analysis.
+ */
+function showAnalysisLoading(trackCount) {
+    if (!UI || !UI.tracksContent) return;
+
+    UI.tracksContent.innerHTML = `
+        <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 300px; padding: 40px;">
+            <div style="position: relative; width: 80px; height: 80px; margin-bottom: 30px;">
+                <div style="
+                    position: absolute;
+                    width: 80px;
+                    height: 80px;
+                    border: 8px solid rgba(255, 255, 255, 0.1);
+                    border-top: 8px solid #f5a623;
+                    border-radius: 50%;
+                    animation: spin 1s linear infinite;
+                "></div>
+            </div>
+            <h2 style="color: #fff; margin: 0 0 15px 0; font-size: 24px;">Analyzing Audio Files...</h2>
+            <p style="color: #999; margin: 0 0 10px 0; font-size: 14px;">
+                Detecting tempo and key with <span style="color: #f5a623; font-weight: bold;">Essentia</span>
+            </p>
+            <p style="color: #666; margin: 0; font-size: 12px; text-align: center; max-width: 400px;">
+                Analyzing ${trackCount} track${trackCount !== 1 ? 's' : ''} without ReccoBeats data...<br>
+                This takes several seconds per track.
+            </p>
+        </div>
+        <style>
+            @keyframes spin {
+                0% { transform: rotate(0deg); }
+                100% { transform: rotate(360deg); }
+            }
+        </style>
+    `;
+}
+
+/**
+ * Analyzes an audio file in the window that opened this dialog (see actions_add.js).
+ * Running Essentia (WebAssembly) in this short-lived dialog window caused MediaMonkey crashes.
+ * Only plain values are exchanged between the windows through the app storage.
+ */
+function analyzeFileInMainWindow(path, onProgress) {
+    const requestKey = 'MMAudioFeatures_analysisRequest';
+    const responseKey = 'MMAudioFeatures_analysisResponse';
+    const pollMs = 250;
+    const pickupTimeoutMs = 15 * 1000;
+    const timeoutMs = 10 * 60 * 1000;
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+    app.setValue(requestKey, { id: id, path: path });
+
+    return new Promise((resolve, reject) => {
+        const startedAt = Date.now();
+        let lastProgress = '';
+        let pickedUp = false;
+
+        const timer = setInterval(() => {
+            const response = app.getValue(responseKey, {});
+
+            if (response && response.id === id) {
+                pickedUp = true;
+                if (response.progress && response.progress !== lastProgress) {
+                    lastProgress = response.progress;
+                    onProgress(response.progress);
+                }
+                if (response.done) {
+                    clearInterval(timer);
+                    app.setValue(requestKey, {});
+                    if (response.error) {
+                        reject(new Error(response.error));
+                    } else {
+                        resolve({ source: 'analysis', tempo: response.tempo, key: response.key, mode: response.mode });
+                    }
+                    return;
+                }
+            }
+
+            if (!pickedUp && Date.now() - startedAt > pickupTimeoutMs) {
+                clearInterval(timer);
+                reject(new Error('The audio file analysis did not start (restart MediaMonkey after updating the add-on)'));
+                return;
+            }
+
+            if (Date.now() - startedAt > timeoutMs) {
+                clearInterval(timer);
+                reject(new Error('Timeout while waiting for the audio file analysis'));
+            }
+        }, pollMs);
+    });
+}
+
+/**
+ * Analyzes the audio files of tracks without audio features locally (tempo, key and mode).
+ */
+async function analyzeMissingFeatures(processedTracks) {
+    const indices = [];
+    processedTracks.forEach((trackResult, i) => {
+        if (trackResult && !trackResult.audioFeatures && trackResult.originalTrack.path) {
+            indices.push(i);
+        }
+    });
+
+    if (indices.length === 0) {
+        return;
+    }
+
+    showAnalysisLoading(indices.length);
+
+    for (let n = 0; n < indices.length; n++) {
+        const trackResult = processedTracks[indices[n]];
+        const prefix = `Analyzing file ${n + 1} of ${indices.length}`;
+
+        if (UI.statusBar) {
+            UI.statusBar.innerHTML = `${prefix}...`;
+        }
+
+        try {
+            trackResult.audioFeatures = await analyzeFileInMainWindow(trackResult.originalTrack.path, text => {
+                if (UI.statusBar) {
+                    UI.statusBar.innerHTML = `${prefix}: ${text}`;
+                }
+            });
+            trackResult.error = null;
+        } catch (error) {
+            console.error(`File analysis failed for ${trackResult.originalTrack.path}:`, error);
+            processingWarnings.push(`file analysis failed for "${trackResult.originalTrack.title}": ${error.message}`);
+            if (trackResult.error) {
+                trackResult.error += `; file analysis failed: ${error.message}`;
+            } else if (LOCAL_ONLY) {
+                trackResult.error = `File analysis failed: ${error.message}`;
+            }
+        }
+    }
+}
+
 async function processTracksInDialog() {
     try {
         processingStartTime = Date.now();
+        processingWarnings = [];
+
+        if (LOCAL_ONLY) {
+            const localTracks = originalTracks.map(track => ({
+                originalTrack: track,
+                foundTrack: null,
+                searchMethod: SEARCH_METHOD,
+                audioFeatures: null,
+                error: track.path ? null : 'Track has no file path'
+            }));
+            await analyzeMissingFeatures(localTracks);
+            processingDuration = (Date.now() - processingStartTime) / 1000;
+            displayResults(localTracks);
+            return;
+        }
 
         // Show loading animation immediately
         showLoadingAnimation();
@@ -323,10 +490,16 @@ async function processTracksInDialog() {
                 }
             } catch (error) {
                 console.error('Audio features loading failed:', error);
+                processingWarnings.push('audio features loading failed: ' + error.message);
                 if (UI.statusBar) {
                     UI.statusBar.innerHTML = 'Audio features loading failed: ' + error.message;
                 }
             }
+        }
+
+        // Analyze the audio files of tracks that have no ReccoBeats audio features
+        if (dialogConfig.analyzeFiles) {
+            await analyzeMissingFeatures(processedTracks);
         }
 
         processingDuration = (Date.now() - processingStartTime) / 1000; // in seconds
@@ -340,6 +513,58 @@ async function processTracksInDialog() {
 
         uitools.toastMessage.show('Processing failed: ' + error.message);
     }
+}
+
+/**
+ * Builds the audio features table for the enabled fields.
+ *
+ * @returns {{html: string, hasContent: boolean}}
+ */
+function buildAudioFeaturesHtml(features) {
+    if (!features) {
+        return { html: `<div class="info-message">Not available</div>`, hasContent: false };
+    }
+
+    const hasEnabledFeatures = dialogConfig.saveDanceability || dialogConfig.saveEnergy ||
+        dialogConfig.saveValence || dialogConfig.saveAcousticness ||
+        dialogConfig.saveInstrumentalness || dialogConfig.saveBPM || dialogConfig.saveInitialKey;
+
+    if (!hasEnabledFeatures) {
+        return { html: `<div class="info-message">No features enabled</div>`, hasContent: false };
+    }
+
+    const percent = value => `${(value * 100).toFixed(1)}%`;
+    const rows = [];
+    const addRow = (label, value, labelClass = 'info-label') => {
+        rows.push(`<tr><td class="${labelClass}">${label}</td><td class="info-value">${value}</td></tr>`);
+    };
+
+    if (dialogConfig.saveBPM && features.tempo !== undefined) {
+        addRow('Tempo (BPM)', `${Math.round(features.tempo)} BPM`, 'info-label-wide');
+    }
+    if (dialogConfig.saveInitialKey && features.key !== undefined && window.Utils) {
+        addRow('Key', window.Utils.convertKeyAndModeToString(features.key, features.mode));
+    }
+    if (dialogConfig.saveDanceability && features.danceability !== undefined) {
+        addRow('Danceability', percent(features.danceability));
+    }
+    if (dialogConfig.saveEnergy && features.energy !== undefined) {
+        addRow('Energy', percent(features.energy));
+    }
+    if (dialogConfig.saveValence && features.valence !== undefined) {
+        addRow('Positivity', percent(features.valence));
+    }
+    if (dialogConfig.saveAcousticness && features.acousticness !== undefined) {
+        addRow('Acoustics', percent(features.acousticness));
+    }
+    if (dialogConfig.saveInstrumentalness && features.instrumentalness !== undefined) {
+        addRow('Instrumentalness', percent(features.instrumentalness));
+    }
+
+    return {
+        html: `<table class="info-table"><tbody>${rows.join('')}</tbody></table>`,
+        hasContent: true
+    };
 }
 
 function displayResults(tracks, saveResult = null) {
@@ -406,6 +631,14 @@ function displayResults(tracks, saveResult = null) {
                 border-radius: 3px;
                 font-size: 11px;
             }
+
+            .badge-essentia {
+                background: #f5a623;
+                color: black;
+                padding: 2px 6px;
+                border-radius: 3px;
+                font-size: 11px;
+            }
             
             .btn-url {
                 padding: 6px 10px;
@@ -458,7 +691,33 @@ function displayResults(tracks, saveResult = null) {
             tracksHtml += `<legend>${index + 1}. ${track.artist} - ${track.title}</legend>`;
         }
 
-        if (foundTrack && !error) {
+        const isAnalysis = !!(features && features.source === 'analysis' && !error);
+
+        if (isAnalysis && !foundTrack) {
+            // Track not found at all, analyzed from the local file: no track information available
+            tracksHtml += `<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; align-items: start;">`;
+
+            tracksHtml += `<div style="min-width: 0;">`;
+            tracksHtml += `<h4 class="section-header">Source</h4>`;
+            tracksHtml += `<div class="info-message" style="min-height: 0;">`;
+            tracksHtml += searchMethod === 'local'
+                ? `Local analysis only, no online search. `
+                : `Track not found in ${searchMethod === 'spotify' ? 'Spotify' : 'ReccoBeats'}. `;
+            tracksHtml += `Tempo and key were detected locally from the audio file.`;
+            tracksHtml += `</div>`;
+            tracksHtml += `</div>`;
+
+            tracksHtml += `<div style="min-width: 0; display: flex; flex-direction: column;">`;
+            tracksHtml += `<h4 class="section-header">Audio Features <span class="badge-essentia">Essentia</span></h4>`;
+            const analysisView = buildAudioFeaturesHtml(features);
+            tracksHtml += analysisView.html;
+            if (analysisView.hasContent) {
+                successCount++;
+            }
+            tracksHtml += `</div>`;
+
+            tracksHtml += `</div>`; // End grid
+        } else if (foundTrack && !error) {
             // Four-column layout: Album Cover | Track Info | Audio Features | Buttons
             tracksHtml += `<div style="display: grid; grid-template-columns: ${searchMethod === 'spotify' ? '120px' : ''} 1fr 1fr auto; gap: 15px; align-items: start;">`;
 
@@ -542,75 +801,17 @@ function displayResults(tracks, saveResult = null) {
 
             // Column 3: Audio Features
             tracksHtml += `<div style="min-width: 0; display: flex; flex-direction: column;">`;
-            tracksHtml += `<h4 class="section-header">Audio Features</h4>`;
+            tracksHtml += `<h4 class="section-header">Audio Features${isAnalysis ? ' <span class="badge-essentia">Essentia</span>' : ''}</h4>`;
+            if (isAnalysis) {
+                tracksHtml += `<div class="info-message" style="min-height: 0; margin-bottom: 8px;">`;
+                tracksHtml += `No ReccoBeats audio features available. Tempo and key were detected locally from the audio file.`;
+                tracksHtml += `</div>`;
+            }
 
-            if (features) {
-                const hasEnabledFeatures = dialogConfig.saveDanceability || dialogConfig.saveEnergy ||
-                    dialogConfig.saveValence || dialogConfig.saveAcousticness ||
-                    dialogConfig.saveInstrumentalness || dialogConfig.saveBPM || dialogConfig.saveInitialKey;
-
-                if (hasEnabledFeatures) {
-                    tracksHtml += `<table class="info-table">`;
-                    tracksHtml += `<tbody>`;
-
-                    if (dialogConfig.saveBPM && features.tempo !== undefined) {
-                        tracksHtml += `<tr>`;
-                        tracksHtml += `<td class="info-label-wide">Tempo (BPM)</td>`;
-                        tracksHtml += `<td class="info-value">${Math.round(features.tempo)} BPM</td>`;
-                        tracksHtml += `</tr>`;
-                    }
-
-                    if (dialogConfig.saveInitialKey && features.key !== undefined && window.Utils) {
-                        tracksHtml += `<tr>`;
-                        tracksHtml += `<td class="info-label">Key</td>`;
-                        tracksHtml += `<td class="info-value">${window.Utils.convertKeyToString(features.key)}</td>`;
-                        tracksHtml += `</tr>`;
-                    }
-
-                    if (dialogConfig.saveDanceability && features.danceability !== undefined) {
-                        tracksHtml += `<tr>`;
-                        tracksHtml += `<td class="info-label">Danceability</td>`;
-                        tracksHtml += `<td class="info-value">${(features.danceability * 100).toFixed(1)}%</td>`;
-                        tracksHtml += `</tr>`;
-                    }
-
-                    if (dialogConfig.saveEnergy && features.energy !== undefined) {
-                        tracksHtml += `<tr>`;
-                        tracksHtml += `<td class="info-label">Energy</td>`;
-                        tracksHtml += `<td class="info-value">${(features.energy * 100).toFixed(1)}%</td>`;
-                        tracksHtml += `</tr>`;
-                    }
-
-                    if (dialogConfig.saveValence && features.valence !== undefined) {
-                        tracksHtml += `<tr>`;
-                        tracksHtml += `<td class="info-label">Positivity</td>`;
-                        tracksHtml += `<td class="info-value">${(features.valence * 100).toFixed(1)}%</td>`;
-                        tracksHtml += `</tr>`;
-                    }
-
-                    if (dialogConfig.saveAcousticness && features.acousticness !== undefined) {
-                        tracksHtml += `<tr>`;
-                        tracksHtml += `<td class="info-label">Acoustics</td>`;
-                        tracksHtml += `<td class="info-value">${(features.acousticness * 100).toFixed(1)}%</td>`;
-                        tracksHtml += `</tr>`;
-                    }
-
-                    if (dialogConfig.saveInstrumentalness && features.instrumentalness !== undefined) {
-                        tracksHtml += `<tr>`;
-                        tracksHtml += `<td class="info-label">Instrumentalness</td>`;
-                        tracksHtml += `<td class="info-value">${(features.instrumentalness * 100).toFixed(1)}%</td>`;
-                        tracksHtml += `</tr>`;
-                    }
-
-                    tracksHtml += `</tbody>`;
-                    tracksHtml += `</table>`;
-                    successCount++;
-                } else {
-                    tracksHtml += `<div class="info-message">No features enabled</div>`;
-
-                }
-            } else {
-                tracksHtml += `<div class="info-message">Not available</div>`;
+            const featuresView = buildAudioFeaturesHtml(features);
+            tracksHtml += featuresView.html;
+            if (featuresView.hasContent) {
+                successCount++;
             }
             tracksHtml += `</div>`;
 
@@ -658,8 +859,8 @@ function displayResults(tracks, saveResult = null) {
     }, 0);
 
     if (UI.statusBar && !saveResult) {
-        const searchMethodDisplay = SEARCH_METHOD === 'spotify' ? 'Spotify' : 'ReccoBeats';
-        UI.statusBar.innerHTML = `Processing completed (${searchMethodDisplay}): ${successCount}/${tracks.length} successful`;
+        const warnings = processingWarnings.length > 0 ? ` (${processingWarnings.join('; ')})` : '';
+        UI.statusBar.innerHTML = `Processing completed: ${successCount}/${tracks.length} successful${warnings}`;
     }
 }
 
@@ -676,9 +877,21 @@ function updateSummary(saveResult) {
     summaryHtml += `<tr>`;
     summaryHtml += `<td style="width: 250px;">Data sources (Track Info / Audio Features)</td>`;
     summaryHtml += `<td>`;
-    summaryHtml += `<span style="background: ${SEARCH_METHOD === 'spotify' ? '#1db954' : '#22bfc3'}; color: black; padding: 2px 6px; border-radius: 3px; font-size: 11px;">${searchMethodDisplay}</span>`;
-    summaryHtml += ` / `;
-    summaryHtml += `<span style="background: #22bfc3; color: black; padding: 2px 6px; border-radius: 3px; font-size: 11px;">ReccoBeats</span>`;
+    if (!LOCAL_ONLY) {
+        summaryHtml += `<span style="background: ${SEARCH_METHOD === 'spotify' ? '#1db954' : '#22bfc3'}; color: black; padding: 2px 6px; border-radius: 3px; font-size: 11px;">${searchMethodDisplay}</span>`;
+        summaryHtml += ` / `;
+    }
+    const hasAnalyzedTracks = LOCAL_ONLY || processedTracksData.some(t => t.audioFeatures && t.audioFeatures.source === 'analysis' && !t.error);
+    const hasReccoBeatsFeatures = !LOCAL_ONLY && processedTracksData.some(t => t.audioFeatures && t.audioFeatures.source !== 'analysis' && !t.error);
+    if (!LOCAL_ONLY && (hasReccoBeatsFeatures || !hasAnalyzedTracks)) {
+        summaryHtml += `<span style="background: #22bfc3; color: black; padding: 2px 6px; border-radius: 3px; font-size: 11px;">ReccoBeats</span>`;
+    }
+    if (hasReccoBeatsFeatures && hasAnalyzedTracks) {
+        summaryHtml += ` + `;
+    }
+    if (hasAnalyzedTracks) {
+        summaryHtml += `<span style="background: #f5a623; color: black; padding: 2px 6px; border-radius: 3px; font-size: 11px;">Essentia</span>`;
+    }
     summaryHtml += `</td>`;
     summaryHtml += `</tr>`;
 
@@ -805,7 +1018,7 @@ async function saveAudioFeatures() {
 
                     // Set Initial Key only if enabled
                     if (dialogConfig.saveInitialKey && features.key !== undefined && window.Utils) {
-                        track.initialKey = window.Utils.convertKeyToString(features.key);
+                        track.initialKey = window.Utils.convertKeyAndModeToString(features.key, features.mode);
                     }
 
                     // Set Custom Fields only if enabled
@@ -825,14 +1038,14 @@ async function saveAudioFeatures() {
                         track.custom5 = features.instrumentalness.toFixed(3);
                     }
 
-                    // Set Comment only if enabled
+                    // Set Comment only if enabled and custom fields were written for this track
                     if (dialogConfig.saveComment) {
                         let commentFields = [];
-                        if (dialogConfig.saveDanceability) commentFields.push('* Custom1: Danceability');
-                        if (dialogConfig.saveEnergy) commentFields.push('* Custom2: Energy');
-                        if (dialogConfig.saveValence) commentFields.push('* Custom3: Valence');
-                        if (dialogConfig.saveAcousticness) commentFields.push('* Custom4: Acousticness');
-                        if (dialogConfig.saveInstrumentalness) commentFields.push('* Custom5: Instrumentalness');
+                        if (dialogConfig.saveDanceability && features.danceability !== undefined) commentFields.push('* Custom1: Danceability');
+                        if (dialogConfig.saveEnergy && features.energy !== undefined) commentFields.push('* Custom2: Energy');
+                        if (dialogConfig.saveValence && features.valence !== undefined) commentFields.push('* Custom3: Valence');
+                        if (dialogConfig.saveAcousticness && features.acousticness !== undefined) commentFields.push('* Custom4: Acousticness');
+                        if (dialogConfig.saveInstrumentalness && features.instrumentalness !== undefined) commentFields.push('* Custom5: Instrumentalness');
 
                         if (commentFields.length > 0) {
                             const audioFeaturesComment = `
@@ -936,17 +1149,34 @@ function handleTrackSelectionChange(index) {
     updateSaveButtonState();
 }
 
+/**
+ * Shows a message in the status bar for two seconds and then restores the previous text.
+ * Overlapping calls keep the original text instead of restoring an older message.
+ */
+function showTemporaryStatus(text) {
+    if (!UI.statusBar) return;
+
+    if (temporaryStatus) {
+        clearTimeout(temporaryStatus.timer);
+    } else {
+        temporaryStatus = { originalText: UI.statusBar.innerHTML };
+    }
+    UI.statusBar.innerHTML = text;
+    const shownHtml = UI.statusBar.innerHTML;
+    temporaryStatus.timer = setTimeout(() => {
+        // Do not overwrite a status that was set in the meantime
+        if (UI.statusBar.innerHTML === shownHtml) {
+            UI.statusBar.innerHTML = temporaryStatus.originalText;
+        }
+        temporaryStatus = null;
+    }, 2000);
+}
+
 function handleTrackUrlCopy(trackUrl, clientType) {
     copyToClipboard(trackUrl);
 
-    if (UI.statusBar) {
-        const originalText = UI.statusBar.innerHTML;
-        const clientName = clientType === 'spotify' ? 'Spotify' : 'ReccoBeats';
-        UI.statusBar.innerHTML = `Copied ${clientName} track URL to clipboard: ${trackUrl}`;
-        setTimeout(() => {
-            UI.statusBar.innerHTML = originalText;
-        }, 2000);
-    }
+    const clientName = clientType === 'spotify' ? 'Spotify' : 'ReccoBeats';
+    showTemporaryStatus(`Copied ${clientName} track URL to clipboard: ${trackUrl}`);
 }
 
 function handleAudioFeaturesUrlCopy(trackId) {
@@ -961,13 +1191,7 @@ function handleAudioFeaturesUrlCopy(trackId) {
 
     copyToClipboard(featuresUrl);
 
-    if (UI.statusBar) {
-        const originalText = UI.statusBar.innerHTML;
-        UI.statusBar.innerHTML = `Copied ReccoBeats audio features URL to clipboard: ${featuresUrl}`;
-        setTimeout(() => {
-            UI.statusBar.innerHTML = originalText;
-        }, 2000);
-    }
+    showTemporaryStatus(`Copied ReccoBeats audio features URL to clipboard: ${featuresUrl}`);
 }
 
 function copyToClipboard(text) {

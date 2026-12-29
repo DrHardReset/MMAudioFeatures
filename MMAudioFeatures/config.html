@@ -42,6 +42,15 @@
     </div>
 
     <p />
+    <div><strong>Audio file analysis:</strong></div>
+
+    <div style="display: flex; flex-direction: column; margin-left: 20px;">
+        <div data-id="chkAnalyzeFiles" data-control-class="Checkbox" data-tip="Detect tempo and key from the audio file when ReccoBeats has no audio features for a track" style="margin: 2px 0;">Analyze audio files of tracks without ReccoBeats data</div>
+        <div data-id="chkLocalOnly" data-control-class="Checkbox" data-tip="Do not use ReccoBeats or Spotify at all, analyze all selected tracks from their audio files" style="margin: 2px 0;">Local analysis only (no online services)</div>
+        <div style="margin-bottom: 5px;"><em>Note: Only tempo and key are detected, locally on your computer (nothing is uploaded). Analyzing takes several seconds per track. With local analysis only, ReccoBeats and Spotify are not contacted and the search settings above are ignored.</em></div>
+    </div>
+
+    <p />
     <div><strong>Audio features to save to ID3 tags:</strong></div>
 
     <div style="display: flex; flex-direction: column; margin-left: 20px;">

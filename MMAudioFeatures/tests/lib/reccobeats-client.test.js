@@ -30,6 +30,98 @@ describe('ReccoBeatsClient', () => {
         });
     });
 
+    describe('rate limit handling (429 / Retry-After)', () => {
+        const rateLimited = retryAfter => ({
+            ok: false,
+            status: 429,
+            statusText: 'Too Many Requests',
+            headers: { get: name => (name === 'Retry-After' ? retryAfter : null) }
+        });
+        const success = data => ({ ok: true, json: jest.fn().mockResolvedValue(data) });
+
+        beforeEach(() => {
+            reccobeatsClient._sleep = jest.fn().mockResolvedValue(undefined);
+        });
+
+        test('waits Retry-After plus 1s and retries', async () => {
+            global.fetch
+                .mockResolvedValueOnce(rateLimited('3'))
+                .mockResolvedValueOnce(success({ id: 'recco-123' }));
+
+            const result = await reccobeatsClient.getAudioFeatures('recco-123');
+
+            expect(result).toEqual({ id: 'recco-123' });
+            expect(global.fetch).toHaveBeenCalledTimes(2);
+            expect(reccobeatsClient._sleep).toHaveBeenCalledWith(4000);
+        });
+
+        test('uses exponential backoff without a usable Retry-After header', async () => {
+            global.fetch
+                .mockResolvedValueOnce({ ok: false, status: 429 })
+                .mockResolvedValueOnce(rateLimited('soon'))
+                .mockResolvedValueOnce(success({ id: 'recco-123' }));
+
+            await reccobeatsClient.getAudioFeatures('recco-123');
+
+            expect(reccobeatsClient._sleep).toHaveBeenNthCalledWith(1, 2000);
+            expect(reccobeatsClient._sleep).toHaveBeenNthCalledWith(2, 4000);
+        });
+
+        test('gives up after maxRetries', async () => {
+            reccobeatsClient.maxRetries = 2;
+            global.fetch.mockResolvedValue(rateLimited('1'));
+
+            await expect(reccobeatsClient.getAudioFeatures('recco-123')).rejects.toThrow('gave up after 2 retries');
+            expect(global.fetch).toHaveBeenCalledTimes(3);
+            expect(reccobeatsClient._sleep).toHaveBeenCalledTimes(2);
+        });
+
+        test('gives up when the wait exceeds maxRetryWaitMs', async () => {
+            global.fetch.mockResolvedValueOnce(rateLimited('3600'));
+
+            await expect(reccobeatsClient.getAudioFeatures('recco-123')).rejects.toThrow('exceeds the maximum wait');
+            expect(reccobeatsClient._sleep).not.toHaveBeenCalled();
+        });
+
+        test('does not retry other errors', async () => {
+            global.fetch.mockResolvedValueOnce({ ok: false, status: 500, statusText: 'Server Error' });
+
+            await expect(reccobeatsClient.getAudioFeatures('recco-123')).rejects.toThrow('500 Server Error');
+            expect(global.fetch).toHaveBeenCalledTimes(1);
+            expect(reccobeatsClient._sleep).not.toHaveBeenCalled();
+        });
+
+        test('calls onRateLimit before sleeping and survives a throwing callback', async () => {
+            const onRateLimit = jest.fn();
+            reccobeatsClient.onRateLimit = onRateLimit;
+            global.fetch
+                .mockResolvedValueOnce(rateLimited('2'))
+                .mockResolvedValueOnce(success({ id: 'recco-123' }));
+
+            await reccobeatsClient.getAudioFeatures('recco-123');
+            expect(onRateLimit).toHaveBeenCalledWith(expect.objectContaining({ waitMs: 3000, attempt: 1, maxRetries: 5 }));
+
+            reccobeatsClient.onRateLimit = () => { throw new Error('ui broke'); };
+            console.warn = jest.fn();
+            global.fetch
+                .mockResolvedValueOnce(rateLimited('1'))
+                .mockResolvedValueOnce(success({ id: 'recco-123' }));
+
+            await expect(reccobeatsClient.getAudioFeatures('recco-123')).resolves.toEqual({ id: 'recco-123' });
+        });
+
+        test('_parseRetryAfterMs handles seconds, dates and junk', () => {
+            expect(reccobeatsClient._parseRetryAfterMs('5')).toBe(5000);
+            expect(reccobeatsClient._parseRetryAfterMs(null)).toBeNull();
+            expect(reccobeatsClient._parseRetryAfterMs('')).toBeNull();
+            expect(reccobeatsClient._parseRetryAfterMs('soon')).toBeNull();
+            const future = new Date(Date.now() + 10000).toUTCString();
+            expect(reccobeatsClient._parseRetryAfterMs(future)).toBeGreaterThan(7000);
+            const past = new Date(Date.now() - 10000).toUTCString();
+            expect(reccobeatsClient._parseRetryAfterMs(past)).toBe(0);
+        });
+    });
+
     describe('getAudioFeatures', () => {
         test('should throw error for missing ID', async () => {
             await expect(reccobeatsClient.getAudioFeatures('')).rejects.toThrow('ReccoBeats ID is required');

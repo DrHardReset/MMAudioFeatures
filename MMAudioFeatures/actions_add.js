@@ -4,35 +4,95 @@
     requirejs('lib/reccobeats-client');
     requirejs('lib/utils');
 
+    // The audio file analysis (Essentia/WebAssembly) runs in the window that opens the dialog,
+    // which stays alive. Running it in the short-lived dialog window caused MediaMonkey crashes
+    // (EAccessViolation) when that window was closed or analyzed a second time.
+    // Dialog and this window only exchange plain values through the app storage:
+    // the dialog writes a request, this window polls for it and writes the response.
+    const ANALYSIS_REQUEST_KEY = 'MMAudioFeatures_analysisRequest';
+    const ANALYSIS_RESPONSE_KEY = 'MMAudioFeatures_analysisResponse';
+    const ANALYSIS_POLL_MS = 250;
+    const ANALYSIS_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
+
+    let fileAnalyzer = null;
+    let analysisBusy = false;
+    let analysisPollTimer = null;
+    let analysisPollDeadline = 0;
+    let lastHandledRequestId = null;
+
+    function getFileAnalyzer() {
+        if (!fileAnalyzer) {
+            requirejs('lib/local-audio-analyzer');
+            requirejs('lib/audio-file-analyzer');
+            fileAnalyzer = new window.AudioFileAnalyzer({
+                createLocalAnalyzer: () => window.LocalAudioAnalyzer.create()
+            });
+        }
+        return fileAnalyzer;
+    }
+
+    async function handleAnalysisRequest() {
+        if (analysisBusy) return;
+
+        const request = app.getValue(ANALYSIS_REQUEST_KEY, {});
+        if (!request || !request.id || request.id === lastHandledRequestId) return;
+
+        analysisBusy = true;
+        lastHandledRequestId = request.id;
+        const respond = data => app.setValue(ANALYSIS_RESPONSE_KEY, Object.assign({ id: request.id }, data));
+
+        try {
+            respond({ done: false, progress: 'Starting...' });
+            const result = await getFileAnalyzer().analyze(request.path, {
+                onProgress: text => respond({ done: false, progress: String(text) })
+            });
+            respond({ done: true, tempo: result.tempo, key: result.key, mode: result.mode });
+        } catch (error) {
+            respond({ done: true, error: String((error && error.message) || error) });
+        } finally {
+            analysisBusy = false;
+            analysisPollDeadline = Date.now() + ANALYSIS_IDLE_TIMEOUT_MS;
+        }
+    }
+
+    function startAnalysisPolling() {
+        analysisPollDeadline = Date.now() + ANALYSIS_IDLE_TIMEOUT_MS;
+        if (analysisPollTimer) return;
+
+        analysisPollTimer = setInterval(() => {
+            if (!analysisBusy && Date.now() > analysisPollDeadline) {
+                clearInterval(analysisPollTimer);
+                analysisPollTimer = null;
+                return;
+            }
+            handleAnalysisRequest();
+        }, ANALYSIS_POLL_MS);
+    }
+
     window.whenReady(() => {
         function getConfig() {
+            const defaults = {
+                spotifyClient: '',
+                spotifySecret: '',
+                analyzeFiles: true,
+                localOnly: false,
+                saveBPM: true,
+                saveInitialKey: true,
+                saveDanceability: true,
+                saveEnergy: true,
+                saveValence: true,
+                saveAcousticness: true,
+                saveInstrumentalness: true,
+                saveComment: true
+            };
+
             try {
-                return app.getValue('MMAudioFeatures_config', {
-                    spotifyClient: '',
-                    spotifySecret: '',
-                    saveBPM: true,
-                    saveInitialKey: true,
-                    saveDanceability: true,
-                    saveEnergy: true,
-                    saveValence: true,
-                    saveAcousticness: true,
-                    saveInstrumentalness: true,
-                    saveComment: true
-                });
+                // Defaults are merged, so options added in newer versions get their default value
+                // instead of being missing in a configuration saved by an older version
+                return Object.assign({}, defaults, app.getValue('MMAudioFeatures_config', {}));
             } catch (error) {
                 console.error('Error loading configuration:', error);
-                return {
-                    spotifyClient: '',
-                    spotifySecret: '',
-                    saveBPM: true,
-                    saveInitialKey: true,
-                    saveDanceability: true,
-                    saveEnergy: true,
-                    saveValence: true,
-                    saveAcousticness: true,
-                    saveInstrumentalness: true,
-                    saveComment: true
-                };
+                return defaults;
             }
         }
 
@@ -54,6 +114,8 @@
                 const config = getConfig();
 
                 // Open dialog with initial data
+                startAnalysisPolling();
+
                 var dlg = uitools.openDialog('dlgAudioFeaturesSearch', {
                     show: true,
                     notShared: true,
@@ -94,6 +156,7 @@
                             album: track.album,
                             albumArtist: track.albumArtist,
                             isrc: track.isrc,
+                            path: track.path,
                             index: i
                         });
                     }

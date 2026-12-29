@@ -27,6 +27,16 @@ class Utils {
         return '';
     }
 
+    // Convert pitch class (0-11, 0 = C) and mode (1 = major, 0 = minor) to MediaMonkey string format.
+    // Without a mode the key is treated as major.
+    static convertKeyAndModeToString(pitchClass, mode) {
+        if (typeof pitchClass !== 'number' || pitchClass < 0 || pitchClass > 11) {
+            return '';
+        }
+
+        return Utils.convertKeyToString(mode === 0 ? pitchClass + 12 : pitchClass);
+    }
+
     // Convert string key back to number (reverse mapping)
     static convertStringToKey(keyString) {
         if (!keyString || typeof keyString !== 'string') {

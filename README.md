@@ -6,7 +6,7 @@ This MediaMonkey addon enhances your music collection by automatically fetching 
 
 ![Version](https://img.shields.io/badge/dynamic/json?color=blue&label=version&query=version&url=https%3A//raw.githubusercontent.com/DrHardReset/MMAudioFeatures/main/MMAudioFeatures/info.json)
 ![MediaMonkey](https://img.shields.io/badge/MediaMonkey-5.x-green)
-![License](https://img.shields.io/badge/license-MIT-yellow)
+![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 ## ✨ Features
 
@@ -24,6 +24,7 @@ This MediaMonkey addon enhances your music collection by automatically fetching 
 - **Optional Spotify Search**: *Recommended for better accuracy* - Enhanced track matching using Spotify's comprehensive database with fuzzy search capabilities
 - **Dual Search Options**: Choose between ReccoBeats (no setup, strict matching) or Spotify (better results, intelligent matching) for track identification
 - **ReccoBeats Audio Features**: All audio features are retrieved from ReccoBeats' pre-analyzed database
+- **Audio File Analysis (optional)**: For tracks missing in ReccoBeats, tempo (BPM) and key/mode are detected locally from the audio file with [Essentia](https://essentia.upf.edu/). Nothing is uploaded. With the option "Local analysis only" ReccoBeats and Spotify are not contacted at all and all selected tracks are analyzed from their audio files
 - **Flexible Configuration**: Choose which audio features to save and which search method to use
 - **Custom Field Mapping**: Maps audio features to MediaMonkey's custom fields
 - **Batch Processing**: Process multiple tracks simultaneously
@@ -55,6 +56,7 @@ This MediaMonkey addon enhances your music collection by automatically fetching 
    - Find "MM Audio Features" and click **Configure**
    - Select "ReccoBeats Search" for immediate use
    - Select which audio features to save
+   - Optional: enable **Analyze audio files of tracks without ReccoBeats data**. This takes several seconds per track, only tempo and key are determined (all formats that Chromium can decode)
 
 3. **Optional: Enhanced Spotify Search Setup**
    - if you have a Spotify premium abo, you can enable Spotify search for better track matching
@@ -151,18 +153,24 @@ This addon uses third-party APIs to retrieve audio feature data:
 - **Spotify Web API**: Optional enhanced track identification
   - Users may obtain their own Spotify Developer credentials for improved accuracy
   - All Spotify API usage is subject to [Spotify's Terms of Service](https://developer.spotify.com/terms/)
-  - Rate limits (HTTP `429`) are handled automatically: the addon waits per `Retry-After` (+1 s) and retries up to 5 times, otherwise the track shows an error.
+
+### Bundled Third-Party Software
+- **[Essentia.js](https://github.com/MTG/essentia.js)** (AGPL-3.0, Music Technology Group, Universitat Pompeu Fabra): Optional local detection of tempo and key/mode
+  - Runs entirely on your computer (WebAssembly), no audio data is uploaded
+  - Its license terms apply to this addon, see [License](#-license)
 
 ### Intellectual Property Notice
 - **Spotify® is a registered trademark** of Spotify AB
 - **MediaMonkey® is a registered trademark** of Ventis Media Inc.
 - **ReccoBeats** is a service provided by ReccoBeats and subject to their terms
+- **Essentia** is developed by the Music Technology Group (Universitat Pompeu Fabra) and subject to its own license
 
-This addon is **independently developed** and is **not affiliated with, endorsed by, or sponsored by** Spotify AB, Ventis Media Inc., or ReccoBeats. All trademarks and service marks are the property of their respective owners.
+This addon is **independently developed** and is **not affiliated with, endorsed by, or sponsored by** Spotify AB, Ventis Media Inc., ReccoBeats, or the Music Technology Group (Essentia). All trademarks and service marks are the property of their respective owners.
 
 ### Data & Privacy
 - This addon does **not store or transmit** your personal music data beyond API requests
 - API calls are made directly from your MediaMonkey installation to the respective services
+- If the optional audio file analysis is enabled, tempo and key of tracks without ReccoBeats data are detected locally. No audio data is uploaded.
 - No user data is collected, stored, or shared by this addon
 - Audio features retrieved are stored locally in your MediaMonkey database only
 
@@ -203,7 +211,7 @@ This software is provided "AS IS" without warranty of any kind. The author assum
 
 ## 📝 License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0) - see the [LICENSE](LICENSE.md) file for details. It includes [Essentia.js](https://github.com/MTG/essentia.js) (AGPL-3.0) for local tempo and key detection. Releases published before the license change remain available under the MIT License.
 
 ## 🙏 Acknowledgments
 

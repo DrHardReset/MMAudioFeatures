@@ -72,3 +72,6 @@ config/secrets.json
 secrets.json
 *.key
 *.pem
+
+# Essentia.js files copied by the build
+MMAudioFeatures/lib/vendor/

@@ -3,12 +3,10 @@
     <JavaScriptTestRoot>tests\</JavaScriptTestRoot>
     <JavaScriptTestFramework>Jest</JavaScriptTestFramework>
   </PropertyGroup>
-
   <!-- Hide bin folder from Solution Explorer -->
   <ItemGroup>
     <None Remove="bin\**" />
   </ItemGroup>
-
   <!-- Define addon files centrally -->
   <ItemGroup>
     <AddonFiles Include="..\LICENSE.md" />
@@ -19,8 +17,10 @@
     <AddonFiles Include="images\icon.svg" />
     <AddonFolders Include="lib" />
     <AddonFolders Include="dialogs" />
+    <!-- Essentia.js (AGPL-3.0) is copied from node_modules into lib\vendor of the addon -->
+    <EssentiaFiles Include="node_modules\essentia.js\dist\essentia-wasm.umd.js" />
+    <EssentiaFiles Include="node_modules\essentia.js\dist\essentia.js-core.umd.min.js" />
   </ItemGroup>
-
   <!-- Target to create addon ZIP package for Release builds -->
   <Target Name="PackAddon" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
     <PropertyGroup>
@@ -37,13 +37,13 @@
     <Copy SourceFiles="@(AddonFiles->'$(MSBuildProjectDirectory)\%(Identity)')" DestinationFolder="$(TempDirectory)" />
     <!-- Copy folders to temp directory -->
     <MSBuild Projects="$(MSBuildThisFileFullPath)" Targets="CopyFolder" Properties="SourceFolder=%(AddonFolders.Identity);DestinationFolder=$(TempDirectory)\%(AddonFolders.Identity)" />
+    <Copy SourceFiles="@(EssentiaFiles->'$(MSBuildProjectDirectory)\%(Identity)')" DestinationFolder="$(TempDirectory)\lib\vendor" />
     <!-- Create ZIP from temp directory -->
     <Exec Command="powershell -Command &quot;Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory('$(TempDirectory)', '$(AddonPackageName)', 'Optimal', $false)&quot;" />
     <!-- Clean up temp directory -->
     <RemoveDir Directories="$(TempDirectory)" />
     <Message Text="Addon-ZIP created: $(AddonPackageName)" Importance="high" />
   </Target>
-
   <!-- Target to copy addon files to MediaMonkey Scripts folder for Debug builds -->
   <Target Name="CopyAddonFiles" AfterTargets="Build" Condition="'$(Configuration)' == 'Debug'">
     <PropertyGroup>
@@ -59,9 +59,9 @@
     <Copy SourceFiles="@(AddonFiles->'$(MSBuildProjectDirectory)\%(Identity)')" DestinationFolder="$(ProjectScriptsPath)" />
     <!-- Copy all addon folders using MSBuild task -->
     <MSBuild Projects="$(MSBuildThisFileFullPath)" Targets="CopyFolder" Properties="SourceFolder=%(AddonFolders.Identity);DestinationFolder=$(ProjectScriptsPath)\%(AddonFolders.Identity)" />
+    <Copy SourceFiles="@(EssentiaFiles->'$(MSBuildProjectDirectory)\%(Identity)')" DestinationFolder="$(ProjectScriptsPath)\lib\vendor" />
     <Message Text="Addon files copied to: $(ProjectScriptsPath)" Importance="high" />
   </Target>
-
   <!-- Helper target to copy a single folder -->
   <Target Name="CopyFolder">
     <ItemGroup>

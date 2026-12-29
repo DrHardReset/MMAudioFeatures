@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Analyzes a local audio file for tracks that ReccoBeats does not know.
+ * Analyzes a local audio file.
  * Tempo, key and mode are computed locally (LocalAudioAnalyzer / Essentia), nothing is uploaded.
  */
 class AudioFileAnalyzer {
